@@ -1,0 +1,8 @@
+README.md
+jadwal-pimpinan-desktop.html
+docs/**
+Buka-Jadwal-PC.bat
+deploy-all.ps1
+.gitignore
+.git/**
+node_modules/**

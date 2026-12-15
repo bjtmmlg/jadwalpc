@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agenda & Jadwal Pimpinan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <?!= include('Stylesheet'); ?>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-badge" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+            <line x1="16" y1="2" x2="16" y2="6"></line>
+            <line x1="8" y1="2" x2="8" y2="6"></line>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+            <path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"></path>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">Agenda &amp; Jadwal Pimpinan</h1>
+          <p class="brand-subtitle" id="leaderSubtitle">Memuat profil pimpinan...</p>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="live-clock-box">
+          <div class="live-time" id="liveTime">--:--:--</div>
+          <div class="live-date" id="liveDate">Memuat tanggal...</div>
+        </div>
+
+        <button type="button" class="btn btn-notif-status" id="btnNotifStatus" onclick="requestNotificationPermission()" title="Status Notifikasi Browser">
+          <span class="dot"></span>
+          <span id="notifStatusText">Cek Notifikasi</span>
+        </button>
+
+        <button type="button" class="btn btn-secondary" onclick="refreshData(true)" title="Sinkronkan dengan Google Sheets">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+          <span>Sinkron</span>
+        </button>
+
+        <button type="button" class="btn btn-secondary" onclick="openSettingsModal()" title="Pengaturan &amp; Suara">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>Pengaturan</span>
+        </button>
+
+        <button type="button" class="btn btn-primary" onclick="openScheduleModal()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          <span>Tambah Jadwal</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Notification Permission / Audio Alarm Banner -->
+    <div class="alert-banner hidden" id="notifPermissionBanner">
+      <div class="alert-banner-content">
+        <strong id="notifBannerTitle">Aktifkan Notifikasi &amp; Alarm Suara</strong>
+        <span id="notifBannerMsg">Izinkan notifikasi atau aktifkan alarm suara agar pengingat jadwal pimpinan berbunyi otomatis.</span>
+      </div>
+      <div class="alert-banner-actions">
+        <button type="button" class="btn btn-sm btn-primary" id="btnAllowNotif" onclick="requestNotificationPermission()">Aktifkan Alarm &amp; Notifikasi</button>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="testNotificationAndSound()">Tes Suara</button>
+      </div>
+    </div>
+
+    <!-- Upcoming Next Schedule Spotlight -->
+    <section class="next-spotlight hidden" id="nextSpotlight">
+      <div class="spotlight-left">
+        <span class="spotlight-badge">AGENDA BERIKUTNYA</span>
+        <div class="spotlight-title" id="spotlightTitle">-</div>
+        <div class="spotlight-meta" id="spotlightMeta">-</div>
+      </div>
+      <div class="spotlight-right">
+        <div class="spotlight-countdown" id="spotlightCountdown">-</div>
+      </div>
+    </section>
+
+    <!-- KPI Summary Cards -->
+    <section class="stats-grid">
+      <article class="stat-card">
+        <div class="stat-label">Agenda Hari Ini</div>
+        <div class="stat-value" id="statToday">0</div>
+        <div class="stat-hint">Jadwal aktif hari ini</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-label">7 Hari Mendatang</div>
+        <div class="stat-value" id="statWeek">0</div>
+        <div class="stat-hint">Termasuk hari ini</div>
+      </article>
+      <article class="stat-card stat-card-high">
+        <div class="stat-label">Prioritas Tinggi</div>
+        <div class="stat-value" id="statHigh">0</div>
+        <div class="stat-hint">Belum selesai</div>
+      </article>
+      <article class="stat-card stat-card-done">
+        <div class="stat-label">Selesai</div>
+        <div class="stat-value" id="statDone">0</div>
+        <div class="stat-hint">Total agenda tuntas</div>
+      </article>
+    </section>
+
+    <!-- Main Workspace Card -->
+    <main class="workspace-card">
+      <!-- Tabs & Filters -->
+      <div class="toolbar">
+        <div class="view-tabs" role="tablist">
+          <button type="button" class="tab-btn active" data-view="today" onclick="switchView('today')">Hari Ini</button>
+          <button type="button" class="tab-btn" data-view="upcoming" onclick="switchView('upcoming')">Mendatang</button>
+          <button type="button" class="tab-btn" data-view="all" onclick="switchView('all')">Semua Agenda</button>
+          <button type="button" class="tab-btn" data-view="calendar" onclick="switchView('calendar')">Kalender</button>
+        </div>
+
+        <div class="filters-row">
+          <div class="search-box">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="searchInput" placeholder="Cari agenda, lokasi, catatan..." oninput="renderCurrentView()" />
+          </div>
+
+          <select id="filterKategori" onchange="renderCurrentView()">
+            <option value="">Semua Kategori</option>
+            <option value="Rapat">Rapat</option>
+            <option value="Dinas Luar">Dinas Luar</option>
+            <option value="Tamu">Tamu / Audiensi</option>
+            <option value="Internal">Koordinasi Internal</option>
+            <option value="Pribadi">Pribadi</option>
+            <option value="Lainnya">Lainnya</option>
+          </select>
+
+          <select id="filterPrioritas" onchange="renderCurrentView()">
+            <option value="">Semua Prioritas</option>
+            <option value="Tinggi">Tinggi</option>
+            <option value="Sedang">Sedang</option>
+            <option value="Rendah">Rendah</option>
+          </select>
+
+          <select id="filterStatus" onchange="renderCurrentView()">
+            <option value="">Semua Status</option>
+            <option value="Terjadwal">Terjadwal</option>
+            <option value="Berlangsung">Berlangsung</option>
+            <option value="Selesai">Selesai</option>
+            <option value="Dibatalkan">Dibatalkan</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Loading State -->
+      <div class="loading-state" id="loadingState">
+        <div class="spinner"></div>
+        <p>Mengambil data jadwal dari Google Sheets...</p>
+      </div>
+
+      <!-- List View Container -->
+      <div id="listViewContainer" class="schedule-list hidden"></div>
+
+      <!-- Calendar View Container -->
+      <div id="calendarViewContainer" class="calendar-wrapper hidden">
+        <div class="calendar-header">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="changeCalendarMonth(-1)">&larr; Sebelumnya</button>
+          <h2 id="calendarMonthLabel">Bulan Tahun</h2>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="changeCalendarMonth(1)">Berikutnya &rarr;</button>
+        </div>
+        <div class="calendar-weekdays">
+          <div>Min</div><div>Sen</div><div>Sel</div><div>Rab</div><div>Kam</div><div>Jum</div><div>Sab</div>
+        </div>
+        <div class="calendar-grid" id="calendarGrid"></div>
+        <div class="calendar-day-detail hidden" id="calendarDayDetail">
+          <div class="calendar-day-detail-header">
+            <h3 id="calendarSelectedDateLabel">Agenda Tanggal</h3>
+            <button type="button" class="btn btn-primary btn-sm" onclick="addScheduleOnSelectedDate()">+ Tambah di Tanggal Ini</button>
+          </div>
+          <div id="calendarDaySchedules" class="schedule-list"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal Tambah / Edit Jadwal -->
+  <div class="modal-backdrop hidden" id="scheduleModal">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="scheduleModalTitle">Tambah Jadwal Pimpinan</h2>
+        <button type="button" class="modal-close" onclick="closeScheduleModal()">&times;</button>
+      </div>
+      <form id="scheduleForm" onsubmit="handleSaveSchedule(event)">
+        <input type="hidden" id="schedId" />
+        <input type="hidden" id="schedCreatedAt" />
+
+        <div class="form-group">
+          <label for="schedJudul">Judul Agenda <span class="req">*</span></label>
+          <input type="text" id="schedJudul" required placeholder="Contoh: Rapat Evaluasi Kinerja Triwulan" />
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="schedTanggal">Tanggal <span class="req">*</span></label>
+            <input type="date" id="schedTanggal" required />
+          </div>
+          <div class="form-group">
+            <label for="schedMulai">Waktu Mulai <span class="req">*</span></label>
+            <input type="time" id="schedMulai" required />
+          </div>
+          <div class="form-group">
+            <label for="schedSelesai">Waktu Selesai</label>
+            <input type="time" id="schedSelesai" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="schedLokasi">Lokasi / Link Meeting</label>
+            <input type="text" id="schedLokasi" placeholder="Ruang Rapat Utama / Alamat / Zoom" />
+          </div>
+          <div class="form-group">
+            <label for="schedKategori">Kategori</label>
+            <select id="schedKategori">
+              <option value="Rapat">Rapat</option>
+              <option value="Dinas Luar">Dinas Luar</option>
+              <option value="Tamu">Tamu / Audiensi</option>
+              <option value="Internal">Koordinasi Internal</option>
+              <option value="Pribadi">Pribadi</option>
+              <option value="Lainnya">Lainnya</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Map Picker & Search -->
+        <input type="hidden" id="schedKoordinat" />
+        <div class="map-picker-box">
+          <div class="map-picker-header">
+            <label for="mapSearchInput">Pilih / Cari Lokasi di Peta (Opsional)</label>
+            <div class="map-picker-actions">
+              <a href="#" id="modalGmapsLink" target="_blank" rel="noopener noreferrer" class="btn-link-gmaps hidden">Buka di Google Maps &nearr;</a>
+              <button type="button" id="btnClearPin" class="btn btn-secondary btn-sm hidden" onclick="clearMapPin()">Hapus Pin</button>
+            </div>
+          </div>
+          <div class="map-search-row">
+            <input type="text" id="mapSearchInput" placeholder="Cari nama gedung, hotel, kantor, atau jalan..." onkeydown="if(event.key==='Enter'){event.preventDefault();searchMapLocation();}" />
+            <button type="button" class="btn btn-secondary btn-sm" id="btnMapSearch" onclick="searchMapLocation()">Cari Lokasi</button>
+          </div>
+          <div id="mapSearchResults" class="map-search-results hidden"></div>
+          <div id="modalMap" class="modal-map"></div>
+          <div class="map-picker-hint" id="mapCoordDisplay">Klik peta untuk menandai titik lokasi atau gunakan kolom pencarian di atas.</div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="schedPrioritas">Prioritas</label>
+            <select id="schedPrioritas">
+              <option value="Tinggi">Tinggi</option>
+              <option value="Sedang" selected>Sedang</option>
+              <option value="Rendah">Rendah</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="schedStatus">Status</label>
+            <select id="schedStatus">
+              <option value="Terjadwal" selected>Terjadwal</option>
+              <option value="Berlangsung">Berlangsung</option>
+              <option value="Selesai">Selesai</option>
+              <option value="Dibatalkan">Dibatalkan</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="schedPengingat">Pengingat Sebelum</label>
+            <select id="schedPengingat">
+              <option value="0">Tepat waktu (0 menit)</option>
+              <option value="5">5 menit sebelum</option>
+              <option value="10">10 menit sebelum</option>
+              <option value="15" selected>15 menit sebelum</option>
+              <option value="30">30 menit sebelum</option>
+              <option value="60">1 jam sebelum</option>
+              <option value="120">2 jam sebelum</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="schedCatatan">Catatan / Kelengkapan</label>
+          <textarea id="schedCatatan" rows="3" placeholder="Peserta, dokumen yang perlu dibawa, atau instruksi khusus..."></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeScheduleModal()">Batal</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveSchedule">Simpan Jadwal</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Pengaturan -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>Pengaturan Aplikasi &amp; Notifikasi</h2>
+        <button type="button" class="modal-close" onclick="closeSettingsModal()">&times;</button>
+      </div>
+      <form id="settingsForm" onsubmit="handleSaveSettings(event)">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="setNamaPimpinan">Nama Pimpinan</label>
+            <input type="text" id="setNamaPimpinan" required />
+          </div>
+          <div class="form-group">
+            <label for="setJabatanPimpinan">Jabatan</label>
+            <input type="text" id="setJabatanPimpinan" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="setDefaultPengingat">Default Pengingat (Menit)</label>
+            <select id="setDefaultPengingat">
+              <option value="5">5 menit</option>
+              <option value="10">10 menit</option>
+              <option value="15">15 menit</option>
+              <option value="30">30 menit</option>
+              <option value="60">60 menit</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="setAutoRefresh">Sinkronisasi Otomatis (Detik)</label>
+            <select id="setAutoRefresh">
+              <option value="30">Setiap 30 detik</option>
+              <option value="60">Setiap 1 menit</option>
+              <option value="180">Setiap 3 menit</option>
+              <option value="300">Setiap 5 menit</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="setJenisSuara">Nada Alarm Pengingat</label>
+            <select id="setJenisSuara">
+              <option value="chime">Executive Chime (Lembut)</option>
+              <option value="bell">Classic Bell (Lonceng)</option>
+              <option value="urgent">Urgent Pulse (Tegas)</option>
+            </select>
+          </div>
+          <div class="form-group checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="setSuaraAktif" />
+              <span>Aktifkan Alarm Suara</span>
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="testNotificationAndSound()">Tes Suara &amp; Notifikasi</button>
+          </div>
+        </div>
+
+        <div class="sheet-link-box" id="sheetLinkBox">
+          <span>Database tersimpan di Google Sheets:</span>
+          <a href="#" id="spreadsheetUrlLink" target="_blank" rel="noopener noreferrer">Buka Google Sheet &rarr;</a>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeSettingsModal()">Tutup</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveSettings">Simpan Pengaturan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Alarm Pengingat Aktif -->
+  <div class="modal-backdrop hidden" id="alarmModal">
+    <div class="modal-dialog modal-alarm">
+      <div class="alarm-pulse-icon" aria-hidden="true">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+        </svg>
+      </div>
+      <div class="alarm-badge" id="alarmBadge">PENGINGAT JADWAL</div>
+      <h2 class="alarm-title" id="alarmTitle">Judul Jadwal</h2>
+      <p class="alarm-meta" id="alarmMeta">Waktu &amp; Lokasi</p>
+      <p class="alarm-note hidden" id="alarmNote"></p>
+      <div class="alarm-actions">
+        <button type="button" class="btn btn-secondary" onclick="snoozeActiveAlarm(5)">Tunda 5 Menit</button>
+        <button type="button" class="btn btn-primary" onclick="dismissActiveAlarm()">Mengerti &amp; Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <?!= include('JavaScript'); ?>
+</body>
+</html>

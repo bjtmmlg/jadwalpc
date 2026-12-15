@@ -1,0 +1,1099 @@
+<script>
+  const state = {
+    schedules: [],
+    settings: {
+      namaPimpinan: 'Pimpinan',
+      jabatanPimpinan: 'Direktur / Kepala Bagian',
+      defaultPengingatMenit: 15,
+      suaraAktif: true,
+      jenisSuara: 'chime',
+      autoRefreshDetik: 60
+    },
+    spreadsheetUrl: '',
+    currentView: 'today',
+    calYear: new Date().getFullYear(),
+    calMonth: new Date().getMonth(),
+    selectedCalDate: getTodayStr(),
+    activeAlarmSchedule: null,
+    snoozedUntil: {},
+    syncTimerId: null,
+    audioCtx: null,
+    audioUnlocked: false,
+    titleBlinkTimer: null,
+    originalTitle: document.title || 'Agenda & Jadwal Pimpinan',
+    modalMap: null,
+    modalMarker: null,
+    cardMaps: []
+  };
+
+  const NAMA_HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const NAMA_BULAN = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+  ];
+
+  // Unlock AudioContext on user interaction (required by browser autoplay policy)
+  function unlockAudio() {
+    if (!state.audioCtx) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        state.audioCtx = new AudioContextClass();
+      }
+    }
+    if (state.audioCtx) {
+      if (state.audioCtx.state === 'running') {
+        if (!state.audioUnlocked) {
+          state.audioUnlocked = true;
+          updateNotificationStatusUI();
+        }
+      } else if (state.audioCtx.state === 'suspended') {
+        state.audioCtx.resume().then(() => {
+          state.audioUnlocked = true;
+          updateNotificationStatusUI();
+        }).catch(() => {});
+      }
+    }
+  }
+  document.addEventListener('click', unlockAudio);
+  document.addEventListener('keydown', unlockAudio);
+
+  document.addEventListener('DOMContentLoaded', () => {
+    updateLiveClock();
+    setInterval(updateLiveClock, 1000);
+    setInterval(checkScheduleNotifications, 10000);
+    updateNotificationStatusUI();
+    refreshData(false);
+  });
+
+  function getTodayStr() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function formatTanggalIndo(dateStr) {
+    if (!dateStr) return '-';
+    const parts = dateStr.split('-');
+    if (parts.length !== 3) return dateStr;
+    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    return `${NAMA_HARI[d.getDay()]}, ${d.getDate()} ${NAMA_BULAN[d.getMonth()]} ${d.getFullYear()}`;
+  }
+
+  function updateLiveClock() {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const ss = String(now.getSeconds()).padStart(2, '0');
+    document.getElementById('liveTime').textContent = `${hh}:${mm}:${ss}`;
+    document.getElementById('liveDate').textContent =
+      `${NAMA_HARI[now.getDay()]}, ${now.getDate()} ${NAMA_BULAN[now.getMonth()]} ${now.getFullYear()}`;
+    updateNextSpotlight();
+  }
+
+  function refreshData(showToastFeedback) {
+    google.script.run
+      .withSuccessHandler((res) => {
+        state.schedules = res.schedules || [];
+        if (res.settings) {
+          state.settings = res.settings;
+        }
+        state.spreadsheetUrl = res.spreadsheetUrl || '';
+        applySettingsToUI();
+        setupAutoSync();
+        document.getElementById('loadingState').classList.add('hidden');
+        renderStats();
+        renderCurrentView();
+        updateNextSpotlight();
+        checkScheduleNotifications();
+        if (showToastFeedback) {
+          showToast('Data berhasil disinkronkan dengan Google Sheets.', 'success');
+        }
+      })
+      .withFailureHandler((err) => {
+        document.getElementById('loadingState').classList.add('hidden');
+        showToast('Gagal memuat data: ' + (err.message || err), 'error');
+      })
+      .getInitialData();
+  }
+
+  function setupAutoSync() {
+    if (state.syncTimerId) {
+      clearInterval(state.syncTimerId);
+    }
+    const sec = Math.max(15, Number(state.settings.autoRefreshDetik) || 60);
+    state.syncTimerId = setInterval(() => refreshData(false), sec * 1000);
+  }
+
+  function applySettingsToUI() {
+    const nama = state.settings.namaPimpinan || 'Pimpinan';
+    const jabatan = state.settings.jabatanPimpinan || '';
+    document.getElementById('leaderSubtitle').textContent = jabatan ? `${nama} — ${jabatan}` : nama;
+
+    const sheetLink = document.getElementById('spreadsheetUrlLink');
+    if (state.spreadsheetUrl) {
+      sheetLink.href = state.spreadsheetUrl;
+      document.getElementById('sheetLinkBox').classList.remove('hidden');
+    } else {
+      document.getElementById('sheetLinkBox').classList.add('hidden');
+    }
+  }
+
+  function renderStats() {
+    const today = getTodayStr();
+    const nowDate = new Date();
+    const weekEnd = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + 6);
+    const weekEndStr = `${weekEnd.getFullYear()}-${String(weekEnd.getMonth() + 1).padStart(2, '0')}-${String(weekEnd.getDate()).padStart(2, '0')}`;
+
+    const active = state.schedules.filter(s => s.status !== 'Dibatalkan');
+    const todayCount = active.filter(s => s.tanggal === today && s.status !== 'Selesai').length;
+    const weekCount = active.filter(s => s.tanggal >= today && s.tanggal <= weekEndStr && s.status !== 'Selesai').length;
+    const highCount = active.filter(s => s.prioritas === 'Tinggi' && s.status !== 'Selesai').length;
+    const doneCount = state.schedules.filter(s => s.status === 'Selesai').length;
+
+    document.getElementById('statToday').textContent = todayCount;
+    document.getElementById('statWeek').textContent = weekCount;
+    document.getElementById('statHigh').textContent = highCount;
+    document.getElementById('statDone').textContent = doneCount;
+  }
+
+  function updateNextSpotlight() {
+    const box = document.getElementById('nextSpotlight');
+    const now = new Date();
+    const today = getTodayStr();
+
+    const upcoming = state.schedules
+      .filter(s => s.status === 'Terjadwal' || s.status === 'Berlangsung')
+      .map(s => {
+        const startDt = parseScheduleDateTime(s.tanggal, s.waktuMulai);
+        return { sched: s, startDt };
+      })
+      .filter(item => item.startDt && item.startDt.getTime() >= now.getTime() - 60000)
+      .sort((a, b) => a.startDt - b.startDt);
+
+    if (upcoming.length === 0) {
+      box.classList.add('hidden');
+      return;
+    }
+
+    const next = upcoming[0];
+    const diffMs = next.startDt.getTime() - now.getTime();
+    const diffMin = Math.ceil(diffMs / 60000);
+
+    let countdownText = '';
+    if (diffMin <= 0) {
+      countdownText = 'Sedang / Baru Dimulai!';
+    } else if (diffMin < 60) {
+      countdownText = `Dalam ${diffMin} menit`;
+    } else if (next.sched.tanggal === today) {
+      const jam = Math.floor(diffMin / 60);
+      const menit = diffMin % 60;
+      countdownText = `Dalam ${jam} jam ${menit} menit`;
+    } else {
+      countdownText = formatTanggalIndo(next.sched.tanggal);
+    }
+
+    document.getElementById('spotlightTitle').textContent = next.sched.judul;
+    document.getElementById('spotlightMeta').textContent =
+      `${next.sched.waktuMulai}${next.sched.waktuSelesai ? ' - ' + next.sched.waktuSelesai : ''} • ${next.sched.lokasi || 'Lokasi belum diisi'} • Prioritas ${next.sched.prioritas}`;
+    document.getElementById('spotlightCountdown').textContent = countdownText;
+    box.classList.remove('hidden');
+  }
+
+  function parseScheduleDateTime(dateStr, timeStr) {
+    if (!dateStr || !timeStr) return null;
+    const dParts = dateStr.split('-').map(Number);
+    const tParts = timeStr.split(':').map(Number);
+    if (dParts.length !== 3 || tParts.length < 2) return null;
+    return new Date(dParts[0], dParts[1] - 1, dParts[2], tParts[0], tParts[1], 0, 0);
+  }
+
+  function switchView(view) {
+    state.currentView = view;
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.view === view);
+    });
+    renderCurrentView();
+  }
+
+  function getFilteredSchedules() {
+    const query = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+    const kat = document.getElementById('filterKategori').value;
+    const prio = document.getElementById('filterPrioritas').value;
+    const stat = document.getElementById('filterStatus').value;
+    const today = getTodayStr();
+
+    return state.schedules.filter(s => {
+      if (state.currentView === 'today' && s.tanggal !== today) return false;
+      if (state.currentView === 'upcoming' && s.tanggal < today) return false;
+      if (kat && s.kategori !== kat) return false;
+      if (prio && s.prioritas !== prio) return false;
+      if (stat && s.status !== stat) return false;
+      if (query) {
+        const hay = `${s.judul} ${s.lokasi} ${s.catatan} ${s.kategori}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderCurrentView() {
+    const listEl = document.getElementById('listViewContainer');
+    const calEl = document.getElementById('calendarViewContainer');
+
+    if (state.currentView === 'calendar') {
+      listEl.classList.add('hidden');
+      calEl.classList.remove('hidden');
+      renderCalendar();
+      return;
+    }
+
+    calEl.classList.add('hidden');
+    listEl.classList.remove('hidden');
+
+    const items = getFilteredSchedules();
+    if (items.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state">
+          <p><strong>Belum ada jadwal yang sesuai.</strong></p>
+          <p style="font-size:0.85rem; margin-top:4px;">Klik tombol <em>+ Tambah Jadwal</em> untuk mencatat agenda pimpinan.</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = items.map(renderScheduleCardHtml).join('');
+    initCardMiniMaps(items);
+  }
+
+  function parseKoordinat(koordinatStr) {
+    if (!koordinatStr) return null;
+    const parts = String(koordinatStr).split(',').map(s => Number(s.trim()));
+    if (parts.length !== 2 || isNaN(parts[0]) || isNaN(parts[1])) return null;
+    return { lat: parts[0], lng: parts[1] };
+  }
+
+  function getGoogleMapsUrl(lokasi, koordinat) {
+    const coords = parseKoordinat(koordinat);
+    if (coords) {
+      return `https://www.google.com/maps/search/?api=1&query=${coords.lat},${coords.lng}`;
+    }
+    const loc = String(lokasi || '').trim();
+    if (!loc) return '';
+    if (/^https?:\/\//i.test(loc)) return loc;
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}`;
+  }
+
+  function initCardMiniMaps(items) {
+    if (state.cardMaps.length) {
+      state.cardMaps.forEach(m => { try { m.remove(); } catch (e) {} });
+      state.cardMaps = [];
+    }
+    if (typeof L === 'undefined') return;
+
+    items.forEach(s => {
+      const coords = parseKoordinat(s.koordinat);
+      if (!coords) return;
+      const el = document.getElementById(`cardMap_${s.id}`);
+      if (!el) return;
+      try {
+        const mini = L.map(el, {
+          center: [coords.lat, coords.lng],
+          zoom: 15,
+          zoomControl: false,
+          attributionControl: false,
+          dragging: false,
+          touchZoom: false,
+          scrollWheelZoom: false,
+          doubleClickZoom: false,
+          boxZoom: false
+        });
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(mini);
+        L.marker([coords.lat, coords.lng]).addTo(mini);
+        state.cardMaps.push(mini);
+      } catch (e) {}
+    });
+  }
+
+  function renderScheduleCardHtml(s) {
+    const timeRange = s.waktuSelesai ? `${s.waktuMulai} – ${s.waktuSelesai}` : s.waktuMulai;
+    const reminderText = Number(s.pengingatMenit) === 0
+      ? 'Pengingat tepat waktu'
+      : `Ingatkan ${s.pengingatMenit} mnt sebelum`;
+
+    const isDone = s.status === 'Selesai';
+    const isOngoing = s.status === 'Berlangsung';
+    const gmapsUrl = getGoogleMapsUrl(s.lokasi, s.koordinat);
+    const hasCoords = Boolean(parseKoordinat(s.koordinat));
+
+    const locationHtml = gmapsUrl
+      ? `<a href="${escapeHtml(gmapsUrl)}" target="_blank" rel="noopener noreferrer" class="gmaps-loc-link" title="Klik untuk membuka di Google Maps">📍 ${escapeHtml(s.lokasi || s.koordinat)} &nearr;</a>`
+      : `<span>📍 Lokasi belum ditentukan</span>`;
+
+    const mapPreviewHtml = hasCoords
+      ? `<div class="card-map-preview" onclick="window.open('${escapeHtml(gmapsUrl)}', '_blank', 'noopener')" title="Klik untuk membuka di Google Maps">
+           <div id="cardMap_${escapeHtml(s.id)}" class="card-mini-map"></div>
+           <a href="${escapeHtml(gmapsUrl)}" target="_blank" rel="noopener noreferrer" class="card-map-overlay" onclick="event.stopPropagation()">Buka Google Maps &nearr;</a>
+         </div>`
+      : '';
+
+    return `
+      <article class="schedule-item prio-${escapeHtml(s.prioritas)} status-${escapeHtml(s.status)}">
+        <div class="sched-time-col">
+          <span class="sched-date-label">${escapeHtml(formatTanggalIndo(s.tanggal))}</span>
+          <span class="sched-time-range">${escapeHtml(timeRange)}</span>
+          <span class="sched-reminder-tag">🔔 ${escapeHtml(reminderText)}</span>
+        </div>
+
+        <div class="sched-main-col">
+          <div class="sched-title-row">
+            <h3 class="sched-title">${escapeHtml(s.judul)}</h3>
+            <span class="badge badge-cat">${escapeHtml(s.kategori)}</span>
+            <span class="badge badge-prio-${escapeHtml(s.prioritas)}">${escapeHtml(s.prioritas)}</span>
+            <span class="badge badge-status-${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
+          </div>
+          <div class="sched-meta-row">
+            ${locationHtml}
+          </div>
+          ${mapPreviewHtml}
+          ${s.catatan ? `<div class="sched-note">${escapeHtml(s.catatan)}</div>` : ''}
+        </div>
+
+        <div class="sched-actions">
+          ${!isOngoing && !isDone ? `<button type="button" class="btn-icon" onclick="quickUpdateStatus('${escapeHtml(s.id)}', 'Berlangsung')">Mulai</button>` : ''}
+          ${!isDone ? `<button type="button" class="btn-icon btn-done" onclick="quickUpdateStatus('${escapeHtml(s.id)}', 'Selesai')">Selesai</button>` : ''}
+          <button type="button" class="btn-icon" onclick="openScheduleModal('${escapeHtml(s.id)}')">Edit</button>
+          <button type="button" class="btn-icon btn-del" onclick="confirmDeleteSchedule('${escapeHtml(s.id)}')">Hapus</button>
+        </div>
+      </article>
+    `;
+  }
+
+  // Calendar View
+  function changeCalendarMonth(delta) {
+    state.calMonth += delta;
+    if (state.calMonth < 0) {
+      state.calMonth = 11;
+      state.calYear--;
+    } else if (state.calMonth > 11) {
+      state.calMonth = 0;
+      state.calYear++;
+    }
+    renderCalendar();
+  }
+
+  function renderCalendar() {
+    document.getElementById('calendarMonthLabel').textContent =
+      `${NAMA_BULAN[state.calMonth]} ${state.calYear}`;
+
+    const firstDay = new Date(state.calYear, state.calMonth, 1).getDay();
+    const daysInMonth = new Date(state.calYear, state.calMonth + 1, 0).getDate();
+    const today = getTodayStr();
+
+    const byDate = {};
+    state.schedules.forEach(s => {
+      if (!byDate[s.tanggal]) byDate[s.tanggal] = [];
+      byDate[s.tanggal].push(s);
+    });
+
+    const cells = [];
+    for (let i = 0; i < firstDay; i++) {
+      cells.push('<div class="cal-cell empty"></div>');
+    }
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dateStr = `${state.calYear}-${String(state.calMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const dayItems = byDate[dateStr] || [];
+      const classes = ['cal-cell'];
+      if (dateStr === today) classes.push('today');
+      if (dateStr === state.selectedCalDate) classes.push('selected');
+
+      const pills = dayItems.slice(0, 2).map(item =>
+        `<div class="cal-event-pill ${item.prioritas === 'Tinggi' ? 'high' : ''}" title="${escapeHtml(item.judul)}">${escapeHtml(item.waktuMulai)} ${escapeHtml(item.judul)}</div>`
+      ).join('');
+      const more = dayItems.length > 2 ? `<div class="cal-more">+${dayItems.length - 2} lagi</div>` : '';
+
+      cells.push(`
+        <div class="${classes.join(' ')}" onclick="selectCalendarDate('${dateStr}')">
+          <div class="cal-day-num">${d}</div>
+          ${pills}
+          ${more}
+        </div>
+      `);
+    }
+
+    document.getElementById('calendarGrid').innerHTML = cells.join('');
+    renderCalendarDayDetail();
+  }
+
+  function selectCalendarDate(dateStr) {
+    state.selectedCalDate = dateStr;
+    renderCalendar();
+  }
+
+  function renderCalendarDayDetail() {
+    const box = document.getElementById('calendarDayDetail');
+    if (!state.selectedCalDate) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    document.getElementById('calendarSelectedDateLabel').textContent =
+      `Agenda: ${formatTanggalIndo(state.selectedCalDate)}`;
+
+    const items = state.schedules.filter(s => s.tanggal === state.selectedCalDate);
+    const list = document.getElementById('calendarDaySchedules');
+    if (items.length === 0) {
+      list.innerHTML = '<div class="empty-state">Tidak ada agenda pada tanggal ini.</div>';
+    } else {
+      list.innerHTML = items.map(renderScheduleCardHtml).join('');
+      initCardMiniMaps(items);
+    }
+  }
+
+  function addScheduleOnSelectedDate() {
+    openScheduleModal(null, state.selectedCalDate);
+  }
+
+  // Schedule Modal CRUD
+  function openScheduleModal(id, presetDate) {
+    const form = document.getElementById('scheduleForm');
+    form.reset();
+
+    if (id) {
+      const sched = state.schedules.find(s => s.id === id);
+      if (!sched) return;
+      document.getElementById('scheduleModalTitle').textContent = 'Edit Jadwal Pimpinan';
+      document.getElementById('schedId').value = sched.id;
+      document.getElementById('schedCreatedAt').value = sched.createdAt || '';
+      document.getElementById('schedJudul').value = sched.judul;
+      document.getElementById('schedTanggal').value = sched.tanggal;
+      document.getElementById('schedMulai').value = sched.waktuMulai;
+      document.getElementById('schedSelesai').value = sched.waktuSelesai || '';
+      document.getElementById('schedLokasi').value = sched.lokasi || '';
+      document.getElementById('schedKoordinat').value = sched.koordinat || '';
+      document.getElementById('schedKategori').value = sched.kategori || 'Rapat';
+      document.getElementById('schedPrioritas').value = sched.prioritas || 'Sedang';
+      document.getElementById('schedStatus').value = sched.status || 'Terjadwal';
+      document.getElementById('schedPengingat').value = String(sched.pengingatMenit ?? 15);
+      document.getElementById('schedCatatan').value = sched.catatan || '';
+    } else {
+      document.getElementById('scheduleModalTitle').textContent = 'Tambah Jadwal Pimpinan';
+      document.getElementById('schedId').value = '';
+      document.getElementById('schedCreatedAt').value = '';
+      document.getElementById('schedKoordinat').value = '';
+      document.getElementById('schedTanggal').value = presetDate || getTodayStr();
+      document.getElementById('schedMulai').value = '09:00';
+      document.getElementById('schedPengingat').value = String(state.settings.defaultPengingatMenit ?? 15);
+    }
+
+    document.getElementById('mapSearchInput').value = '';
+    document.getElementById('mapSearchResults').classList.add('hidden');
+    document.getElementById('mapSearchResults').innerHTML = '';
+    document.getElementById('scheduleModal').classList.remove('hidden');
+
+    initModalMap(document.getElementById('schedKoordinat').value);
+  }
+
+  function initModalMap(koordinatStr) {
+    if (typeof L === 'undefined') return;
+    const coords = parseKoordinat(koordinatStr);
+    const defaultCenter = coords ? [coords.lat, coords.lng] : [-6.2088, 106.8456];
+    const defaultZoom = coords ? 15 : 11;
+
+    setTimeout(() => {
+      if (!state.modalMap) {
+        state.modalMap = L.map('modalMap').setView(defaultCenter, defaultZoom);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '&copy; OpenStreetMap'
+        }).addTo(state.modalMap);
+
+        state.modalMap.on('click', (e) => {
+          setModalMapPin(e.latlng.lat, e.latlng.lng, true);
+        });
+      } else {
+        state.modalMap.invalidateSize();
+        state.modalMap.setView(defaultCenter, defaultZoom);
+      }
+
+      if (coords) {
+        setModalMapPin(coords.lat, coords.lng, false);
+      } else {
+        clearMapPin();
+      }
+    }, 120);
+  }
+
+  function setModalMapPin(lat, lng, shouldReverseGeocode) {
+    const latFixed = Number(lat).toFixed(6);
+    const lngFixed = Number(lng).toFixed(6);
+    const coordStr = `${latFixed},${lngFixed}`;
+    document.getElementById('schedKoordinat').value = coordStr;
+
+    if (state.modalMap) {
+      if (state.modalMarker) {
+        state.modalMarker.setLatLng([lat, lng]);
+      } else {
+        state.modalMarker = L.marker([lat, lng]).addTo(state.modalMap);
+      }
+      state.modalMap.setView([lat, lng], Math.max(state.modalMap.getZoom(), 15));
+    }
+
+    const gmapsUrl = `https://www.google.com/maps/search/?api=1&query=${latFixed},${lngFixed}`;
+    const linkEl = document.getElementById('modalGmapsLink');
+    linkEl.href = gmapsUrl;
+    linkEl.classList.remove('hidden');
+    document.getElementById('btnClearPin').classList.remove('hidden');
+    document.getElementById('mapCoordDisplay').textContent = `Titik terpilih: ${coordStr}`;
+
+    if (shouldReverseGeocode) {
+      const lokasiInput = document.getElementById('schedLokasi');
+      if (!lokasiInput.value.trim()) {
+        fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latFixed}&lon=${lngFixed}`)
+          .then(r => r.json())
+          .then(data => {
+            if (data && data.display_name && !lokasiInput.value.trim()) {
+              lokasiInput.value = data.display_name.split(',').slice(0, 3).join(', ');
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  function clearMapPin() {
+    document.getElementById('schedKoordinat').value = '';
+    if (state.modalMarker && state.modalMap) {
+      state.modalMap.removeLayer(state.modalMarker);
+      state.modalMarker = null;
+    }
+    document.getElementById('modalGmapsLink').classList.add('hidden');
+    document.getElementById('btnClearPin').classList.add('hidden');
+    document.getElementById('mapCoordDisplay').textContent =
+      'Klik peta untuk menandai titik lokasi atau gunakan kolom pencarian di atas.';
+  }
+
+  async function searchMapLocation() {
+    const query = (document.getElementById('mapSearchInput').value || '').trim();
+    if (!query) {
+      showToast('Masukkan nama lokasi yang ingin dicari.', 'error');
+      return;
+    }
+
+    const btn = document.getElementById('btnMapSearch');
+    const resultsEl = document.getElementById('mapSearchResults');
+    btn.disabled = true;
+    btn.textContent = 'Mencari...';
+
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=5`;
+      const res = await fetch(url);
+      const data = await res.json();
+
+      if (!Array.isArray(data) || data.length === 0) {
+        resultsEl.innerHTML = '<div class="map-result-item">Lokasi tidak ditemukan. Coba kata kunci lain.</div>';
+        resultsEl.classList.remove('hidden');
+      } else {
+        resultsEl.innerHTML = data.map((item, idx) =>
+          `<div class="map-result-item" data-lat="${escapeHtml(item.lat)}" data-lon="${escapeHtml(item.lon)}" data-name="${escapeHtml(item.display_name)}" onclick="selectSearchResult(this)">
+            📍 ${escapeHtml(item.display_name)}
+          </div>`
+        ).join('');
+        resultsEl.classList.remove('hidden');
+      }
+    } catch (err) {
+      showToast('Gagal mencari lokasi di peta.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Cari Lokasi';
+    }
+  }
+
+  function selectSearchResult(el) {
+    const lat = Number(el.dataset.lat);
+    const lon = Number(el.dataset.lon);
+    const fullName = el.dataset.name || '';
+    const shortName = fullName.split(',').slice(0, 3).join(', ');
+
+    document.getElementById('schedLokasi').value = shortName;
+    document.getElementById('mapSearchResults').classList.add('hidden');
+    setModalMapPin(lat, lon, false);
+  }
+
+  function closeScheduleModal() {
+    document.getElementById('scheduleModal').classList.add('hidden');
+  }
+
+  function handleSaveSchedule(e) {
+    e.preventDefault();
+    const btn = document.getElementById('btnSaveSchedule');
+    btn.disabled = true;
+    btn.textContent = 'Menyimpan...';
+
+    const payload = {
+      id: document.getElementById('schedId').value,
+      createdAt: document.getElementById('schedCreatedAt').value,
+      judul: document.getElementById('schedJudul').value,
+      tanggal: document.getElementById('schedTanggal').value,
+      waktuMulai: document.getElementById('schedMulai').value,
+      waktuSelesai: document.getElementById('schedSelesai').value,
+      lokasi: document.getElementById('schedLokasi').value,
+      koordinat: document.getElementById('schedKoordinat').value,
+      kategori: document.getElementById('schedKategori').value,
+      prioritas: document.getElementById('schedPrioritas').value,
+      status: document.getElementById('schedStatus').value,
+      pengingatMenit: Number(document.getElementById('schedPengingat').value),
+      catatan: document.getElementById('schedCatatan').value
+    };
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.textContent = 'Simpan Jadwal';
+        state.schedules = res.schedules || [];
+        closeScheduleModal();
+        renderStats();
+        renderCurrentView();
+        updateNextSpotlight();
+        showToast('Jadwal berhasil disimpan.', 'success');
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.textContent = 'Simpan Jadwal';
+        showToast('Gagal menyimpan: ' + (err.message || err), 'error');
+      })
+      .saveSchedule(payload);
+  }
+
+  function quickUpdateStatus(id, newStatus) {
+    google.script.run
+      .withSuccessHandler((res) => {
+        state.schedules = res.schedules || [];
+        renderStats();
+        renderCurrentView();
+        updateNextSpotlight();
+        showToast(`Status diubah menjadi ${newStatus}.`, 'success');
+      })
+      .withFailureHandler((err) => {
+        showToast('Gagal mengubah status: ' + (err.message || err), 'error');
+      })
+      .updateScheduleStatus(id, newStatus);
+  }
+
+  function confirmDeleteSchedule(id) {
+    const sched = state.schedules.find(s => s.id === id);
+    const name = sched ? sched.judul : 'jadwal ini';
+    if (!confirm(`Hapus agenda "${name}"?`)) return;
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        state.schedules = res.schedules || [];
+        renderStats();
+        renderCurrentView();
+        updateNextSpotlight();
+        showToast('Jadwal dihapus.', 'success');
+      })
+      .withFailureHandler((err) => {
+        showToast('Gagal menghapus: ' + (err.message || err), 'error');
+      })
+      .deleteSchedule(id);
+  }
+
+  // Settings Modal
+  function openSettingsModal() {
+    document.getElementById('setNamaPimpinan').value = state.settings.namaPimpinan || '';
+    document.getElementById('setJabatanPimpinan').value = state.settings.jabatanPimpinan || '';
+    document.getElementById('setDefaultPengingat').value = String(state.settings.defaultPengingatMenit ?? 15);
+    document.getElementById('setAutoRefresh').value = String(state.settings.autoRefreshDetik ?? 60);
+    document.getElementById('setJenisSuara').value = state.settings.jenisSuara || 'chime';
+    document.getElementById('setSuaraAktif').checked = Boolean(state.settings.suaraAktif);
+    document.getElementById('settingsModal').classList.remove('hidden');
+  }
+
+  function closeSettingsModal() {
+    document.getElementById('settingsModal').classList.add('hidden');
+  }
+
+  function handleSaveSettings(e) {
+    e.preventDefault();
+    const btn = document.getElementById('btnSaveSettings');
+    btn.disabled = true;
+    btn.textContent = 'Menyimpan...';
+
+    const newSettings = {
+      namaPimpinan: document.getElementById('setNamaPimpinan').value,
+      jabatanPimpinan: document.getElementById('setJabatanPimpinan').value,
+      defaultPengingatMenit: Number(document.getElementById('setDefaultPengingat').value),
+      autoRefreshDetik: Number(document.getElementById('setAutoRefresh').value),
+      jenisSuara: document.getElementById('setJenisSuara').value,
+      suaraAktif: document.getElementById('setSuaraAktif').checked
+    };
+
+    google.script.run
+      .withSuccessHandler((res) => {
+        btn.disabled = false;
+        btn.textContent = 'Simpan Pengaturan';
+        state.settings = res.settings || newSettings;
+        applySettingsToUI();
+        setupAutoSync();
+        closeSettingsModal();
+        showToast('Pengaturan disimpan.', 'success');
+      })
+      .withFailureHandler((err) => {
+        btn.disabled = false;
+        btn.textContent = 'Simpan Pengaturan';
+        showToast('Gagal menyimpan pengaturan: ' + (err.message || err), 'error');
+      })
+      .saveSettings(newSettings);
+  }
+
+  // Notification & Sound Alarm Engine
+  function isInIframe() {
+    try {
+      return window.self !== window.top;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function updateNotificationStatusUI() {
+    const btn = document.getElementById('btnNotifStatus');
+    const txt = document.getElementById('notifStatusText');
+    const banner = document.getElementById('notifPermissionBanner');
+    const bannerTitle = document.getElementById('notifBannerTitle');
+    const bannerMsg = document.getElementById('notifBannerMsg');
+    const allowBtn = document.getElementById('btnAllowNotif');
+
+    btn.classList.remove('granted', 'denied');
+
+    const hasDesktopNotif = ('Notification' in window) && Notification.permission === 'granted';
+    if (hasDesktopNotif) {
+      if (state.audioUnlocked) {
+        btn.classList.add('granted');
+        txt.textContent = 'Notifikasi & Suara Aktif';
+      } else {
+        txt.textContent = 'Klik untuk Aktifkan Suara';
+      }
+      banner.classList.add('hidden');
+      return;
+    }
+
+    if (isInIframe()) {
+      if (state.audioUnlocked) {
+        btn.classList.add('granted');
+        txt.textContent = 'Alarm Suara Aktif';
+        banner.classList.add('hidden');
+      } else {
+        txt.textContent = 'Aktifkan Alarm Suara';
+        bannerTitle.textContent = 'Aktifkan Alarm Suara & Pengingat Layar';
+        bannerMsg.textContent =
+          'Web App Google Apps Script berjalan di dalam sandbox iframe sehingga pop-up izin notifikasi OS diblokir browser. Klik tombol di samping untuk mengaktifkan Alarm Suara + Pop-up Layar + Kedip Judul Tab.';
+        allowBtn.textContent = 'Aktifkan Alarm Suara';
+        banner.classList.remove('hidden');
+      }
+      return;
+    }
+
+    if (!('Notification' in window)) {
+      btn.classList.add('denied');
+      txt.textContent = 'Alarm Suara Saja';
+      banner.classList.add('hidden');
+      return;
+    }
+
+    if (Notification.permission === 'denied') {
+      btn.classList.add('denied');
+      txt.textContent = 'Notifikasi Diblokir';
+      bannerTitle.textContent = 'Izin Notifikasi Browser Diblokir';
+      bannerMsg.textContent =
+        'Buka pengaturan situs (ikon gembok di address bar) untuk mengizinkan Notifications, atau gunakan Alarm Suara.';
+      allowBtn.textContent = 'Aktifkan Alarm Suara';
+      banner.classList.remove('hidden');
+    } else {
+      txt.textContent = 'Aktifkan Notifikasi';
+      banner.classList.remove('hidden');
+    }
+  }
+
+  function requestNotificationPermission() {
+    unlockAudio();
+    state.audioUnlocked = true;
+
+    if (isInIframe() || !('Notification' in window)) {
+      updateNotificationStatusUI();
+      playAlarmSound(state.settings.jenisSuara, true);
+      showToast('Alarm Suara & Pop-up Layar aktif!', 'success');
+      return;
+    }
+
+    try {
+      Notification.requestPermission().then((perm) => {
+        updateNotificationStatusUI();
+        if (perm === 'granted') {
+          showToast('Notifikasi Desktop & Alarm Suara aktif!', 'success');
+          testNotificationAndSound();
+        } else {
+          playAlarmSound(state.settings.jenisSuara, true);
+          showToast('Izin desktop tidak aktif, menggunakan Alarm Suara & Pop-up Layar.', 'success');
+        }
+      });
+    } catch (err) {
+      updateNotificationStatusUI();
+      playAlarmSound(state.settings.jenisSuara, true);
+      showToast('Alarm Suara & Pop-up Layar aktif!', 'success');
+    }
+  }
+
+  function testNotificationAndSound() {
+    unlockAudio();
+    const soundType = document.getElementById('setJenisSuara')
+      ? document.getElementById('setJenisSuara').value
+      : state.settings.jenisSuara;
+    playAlarmSound(soundType || state.settings.jenisSuara, true);
+
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification('Tes Pengingat Jadwal Pimpinan', {
+        body: 'Notifikasi desktop dan alarm suara berfungsi dengan baik.',
+        tag: 'test-notif-' + Date.now()
+      });
+    } else {
+      showToast('Alarm suara diputar! (Aktifkan izin browser untuk pop-up desktop)', 'success');
+    }
+  }
+
+  function playAlarmSound(type, force) {
+    if (!force && !state.settings.suaraAktif) return;
+    const mode = type || state.settings.jenisSuara || 'chime';
+
+    unlockAudio();
+    const ctx = state.audioCtx;
+    if (!ctx) {
+      playWavFallback(mode);
+      return;
+    }
+
+    const scheduleNotes = () => {
+      try {
+        const now = ctx.currentTime + 0.05;
+        if (mode === 'bell') {
+          [0, 0.4, 0.8, 1.4, 1.8, 2.2].forEach((offset) => {
+            playTone(ctx, 880, now + offset, 0.35, 'sine', 0.65);
+            playTone(ctx, 1318.5, now + offset, 0.35, 'triangle', 0.32);
+          });
+        } else if (mode === 'urgent') {
+          [0, 0.24, 0.48, 0.9, 1.14, 1.38, 1.8, 2.04].forEach((offset) => {
+            playTone(ctx, 987.77, now + offset, 0.2, 'square', 0.3);
+          });
+        } else {
+          // Executive Chime (diulang 2x agar jelas & membangunkan speaker yang sleep)
+          const notes = [523.25, 659.25, 783.99, 1046.5];
+          [0, 1.1].forEach((loopOffset) => {
+            notes.forEach((freq, i) => {
+              playTone(ctx, freq, now + loopOffset + i * 0.18, 0.55, 'sine', 0.6);
+            });
+          });
+        }
+      } catch (e) {
+        playWavFallback(mode);
+      }
+    };
+
+    if (ctx.state === 'suspended') {
+      ctx.resume().then(scheduleNotes).catch(() => playWavFallback(mode));
+    } else {
+      scheduleNotes();
+    }
+  }
+
+  function playTone(ctx, freq, startTime, duration, waveType, peakGain) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = waveType;
+    osc.frequency.setValueAtTime(freq, startTime);
+
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(startTime);
+    osc.stop(startTime + duration + 0.03);
+  }
+
+  function playWavFallback(mode) {
+    try {
+      const sampleRate = 22050;
+      const durationSec = 0.8;
+      const numSamples = Math.floor(sampleRate * durationSec);
+      const buffer = new ArrayBuffer(44 + numSamples * 2);
+      const view = new DataView(buffer);
+
+      const writeStr = (offset, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + numSamples * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, numSamples * 2, true);
+
+      const freq = mode === 'urgent' ? 988 : mode === 'bell' ? 880 : 659.25;
+      for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const env = Math.exp(-3.5 * t);
+        const sample = Math.sin(2 * Math.PI * freq * t) * env * 0.65;
+        view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 32767, true);
+      }
+
+      const blob = new Blob([buffer], { type: 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.volume = 1.0;
+      audio.play().catch(() => {});
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function checkScheduleNotifications() {
+    const now = new Date();
+    const today = getTodayStr();
+
+    state.schedules.forEach(s => {
+      if (s.tanggal !== today) return;
+      if (s.status !== 'Terjadwal' && s.status !== 'Berlangsung') return;
+
+      const snoozeTime = state.snoozedUntil[s.id];
+      if (snoozeTime && now.getTime() < snoozeTime) return;
+
+      const startDt = parseScheduleDateTime(s.tanggal, s.waktuMulai);
+      if (!startDt) return;
+
+      const diffMs = startDt.getTime() - now.getTime();
+      const diffMin = diffMs / 60000;
+      const reminderMin = Number(s.pengingatMenit) || 0;
+
+      // 1. Pre-event reminder
+      if (reminderMin > 0 && diffMin <= reminderMin && diffMin > 0.5) {
+        const key = `notif_${s.id}_pre_${s.tanggal}_${s.waktuMulai}_${reminderMin}`;
+        if (!localStorage.getItem(key)) {
+          localStorage.setItem(key, '1');
+          const roundedMin = Math.ceil(diffMin);
+          triggerScheduleAlert(s, `PENGINGAT ${roundedMin} MENIT LAGI`, `Dimulai pukul ${s.waktuMulai} (${roundedMin} menit lagi)`);
+        }
+      }
+
+      // 2. Start-time alert
+      if (diffMin <= 0.5 && diffMin >= -2) {
+        const key = `notif_${s.id}_start_${s.tanggal}_${s.waktuMulai}`;
+        if (!localStorage.getItem(key)) {
+          localStorage.setItem(key, '1');
+          triggerScheduleAlert(s, 'JADWAL DIMULAI SEKARANG', `Pukul ${s.waktuMulai}${s.waktuSelesai ? ' - ' + s.waktuSelesai : ''}`);
+        }
+      }
+    });
+  }
+
+  function startTitleBlink(judul) {
+    stopTitleBlink();
+    let toggle = false;
+    state.titleBlinkTimer = setInterval(() => {
+      toggle = !toggle;
+      document.title = toggle ? `🔔 JADWAL: ${judul}` : state.originalTitle;
+    }, 900);
+  }
+
+  function stopTitleBlink() {
+    if (state.titleBlinkTimer) {
+      clearInterval(state.titleBlinkTimer);
+      state.titleBlinkTimer = null;
+    }
+    document.title = state.originalTitle;
+  }
+
+  function triggerScheduleAlert(sched, badgeText, timeDesc) {
+    playAlarmSound(state.settings.jenisSuara);
+    startTitleBlink(sched.judul);
+
+    // Desktop Browser Notification (jika diizinkan di top-level window)
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const notif = new Notification(`${badgeText}: ${sched.judul}`, {
+        body: `${timeDesc}\nLokasi: ${sched.lokasi || '-'}`,
+        tag: `sched-${sched.id}`,
+        requireInteraction: true
+      });
+      notif.onclick = () => {
+        window.focus();
+        notif.close();
+      };
+    }
+
+    // In-App Alarm Modal
+    state.activeAlarmSchedule = sched;
+    document.getElementById('alarmBadge').textContent = badgeText;
+    document.getElementById('alarmTitle').textContent = sched.judul;
+    document.getElementById('alarmMeta').textContent = `${timeDesc} • ${sched.lokasi || 'Lokasi belum diisi'}`;
+
+    const noteEl = document.getElementById('alarmNote');
+    if (sched.catatan) {
+      noteEl.textContent = sched.catatan;
+      noteEl.classList.remove('hidden');
+    } else {
+      noteEl.classList.add('hidden');
+    }
+
+    document.getElementById('alarmModal').classList.remove('hidden');
+  }
+
+  function dismissActiveAlarm() {
+    stopTitleBlink();
+    document.getElementById('alarmModal').classList.add('hidden');
+    state.activeAlarmSchedule = null;
+  }
+
+  function snoozeActiveAlarm(minutes) {
+    if (state.activeAlarmSchedule) {
+      const id = state.activeAlarmSchedule.id;
+      state.snoozedUntil[id] = Date.now() + minutes * 60000;
+      setTimeout(() => {
+        const sched = state.schedules.find(s => s.id === id);
+        if (sched && sched.status !== 'Selesai' && sched.status !== 'Dibatalkan') {
+          triggerScheduleAlert(sched, 'PENGINGAT TUNDA', `Dimulai pukul ${sched.waktuMulai}`);
+        }
+      }, minutes * 60000);
+      showToast(`Pengingat ditunda ${minutes} menit.`, 'success');
+    }
+    dismissActiveAlarm();
+  }
+
+  // Utilities
+  function showToast(msg, type) {
+    const container = document.getElementById('toastContainer');
+    const el = document.createElement('div');
+    el.className = `toast ${type || ''}`;
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => el.remove(), 3600);
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+</script>
